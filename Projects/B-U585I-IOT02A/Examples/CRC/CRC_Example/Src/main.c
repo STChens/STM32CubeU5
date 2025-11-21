@@ -25,7 +25,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
-
+#include "string.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,7 +49,29 @@
 
 CRC_HandleTypeDef hcrc;
 
+
 /* USER CODE BEGIN PV */
+HASH_HandleTypeDef hhash;
+DMA_HandleTypeDef handle_GPDMA1_Channel0;
+
+/* USER CODE BEGIN PV */
+__ALIGN_BEGIN const __IO uint8_t aInput[] __ALIGN_END = "The STM32WBA52xx multiprotocol wireless and ultra-low-power devices embed a powerful and ultra-low-power radio compliant with the Bluetooth(R) SIG Low Energy specification 5.3";
+
+__ALIGN_BEGIN static uint8_t aSHA224Digest[28] __ALIGN_END;
+__ALIGN_BEGIN static uint8_t aExpectSHA224Digest[28] __ALIGN_END = {0x1c, 0x55, 0x4c, 0x3e, 0x1c, 0xe7, 0x1d, 0x99,
+                                                                    0xcb, 0x2a, 0x35, 0x23, 0xd4, 0x68, 0x50, 0x20,
+                                                                    0x2b, 0x6a, 0x6c, 0xab, 0x0d, 0xf5, 0x34, 0xba,
+                                                                    0x10, 0x9b, 0xc3, 0xac
+                                                                    };
+__ALIGN_BEGIN static uint8_t aSHA256Digest[32] __ALIGN_END;
+__ALIGN_BEGIN static uint8_t aExpectSHA256Digest[32] __ALIGN_END = {0x9a, 0xd0, 0x96, 0x3d, 0x57, 0x2f, 0x89, 0xaa,
+                                                                    0xa6, 0x52, 0x30, 0x36, 0x45, 0x19, 0xf5, 0x36,
+                                                                    0x56, 0x96, 0xbd, 0x1d, 0x0e, 0xac, 0x90, 0x5c,
+                                                                    0xa5, 0x8a, 0x2f, 0xaa, 0x4b, 0xa9, 0x90, 0xb3
+							            };
+static void MX_HASH_Init(void);
+static void MX_GPDMA1_Init(void);
+
 
 /* Used for storing CRC Value */
 __IO uint32_t uwCRCValue = 0;
@@ -267,6 +289,66 @@ static uint32_t crc_test_reg(int nbbytes, uint32_t *pdata)
 }
 
 
+static void sha256_dma_test(uint8_t * data, uint32_t size, uint8_t *ref)
+{
+  uint32_t end = 0;
+  uint32_t sysclkfreq = 0;
+        
+  printf("Start HASH sha256 test\r\n");
+  /* Initialize all configured peripherals */
+  MX_HASH_Init();
+
+  /****************************************************************************/
+  /***************************** SHA256 ***************************************/
+  /****************************************************************************/
+  printf("====================================================\n");
+  printf("SHA256 test: number of bytes for computation [%d]\r\n", size);
+  printf("====================================================\n");
+  
+  	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk | CoreDebug_DEMCR_MON_EN_Msk;
+	DWT->CYCCNT = 0;
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+  /* Start HASH computation using DMA transfer */
+  if (HAL_HASHEx_SHA256_Start_DMA(&hhash, (uint8_t*)data, size) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* Wait for DMA transfer to complete */ 
+  while (HAL_HASH_GetState(&hhash) == HAL_HASH_STATE_BUSY);
+  HAL_HASHEx_SHA256_Finish(&hhash, aSHA256Digest, 1000);
+
+  	end = DWT->CYCCNT;
+	DWT->CTRL &= (~DWT_CTRL_CYCCNTENA_Msk);
+        
+	sysclkfreq = HAL_RCC_GetSysClockFreq();
+	sysclkfreq /= 1000;
+	sysclkfreq /= 1000;
+	printf("System clock frequency: %luMHz\r\n", sysclkfreq);
+	printf("Number of clock cycle to compute sha256: %lu\r\n", end);
+	printf("Time consumed to compute sha256: %lu us\r\n", end/sysclkfreq);
+        
+  if ( ref != NULL )
+  {
+   /* Compare computed digest with expected one */
+    if(memcmp(aSHA256Digest, ref, sizeof(aExpectSHA256Digest)/sizeof(aExpectSHA256Digest[0])) != 0)
+    {
+      printf("SHA256 test failed!\r\n");
+    }
+    else
+    {
+      printf(BRIGHT_GREEN"SHA256 test OK!\r\n"RESET_COLOR);
+    }
+  }
+
+  
+  if(HAL_HASH_DeInit(&hhash) != HAL_OK)
+  {
+    Error_Handler();
+  } 
+
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -309,6 +391,9 @@ int main(void)
 
   MX_ICACHE_Init();
   /* USER CODE BEGIN 2 */
+  
+  MX_GPDMA1_Init();
+
 
   COM_InitTypeDef COM_Init;
   COM_Init.BaudRate = 115200;
@@ -319,6 +404,9 @@ int main(void)
 
   BSP_COM_Init(COM1, &COM_Init);
   printf(BRIGHT_GREEN">>> COM Init done.\r\n"RESET_COLOR);
+  
+  //sha256_dma_test((uint8_t*)aInput, strlen((char const*)aInput), aExpectSHA256Digest);
+  sha256_dma_test((uint8_t*)0x08000000, 0x100000, NULL);
 
   //uwCRCValue = crc_test(CRC_INPUTDATA_FORMAT_HALFWORDS, TEST_NB_BYTES, (uint32_t *)aDataBuffer);
   //uwCRCValue = crc_test(CRC_INPUTDATA_FORMAT_WORDS, TEST_NB_BYTES, (uint32_t *)aDataBuffer);
@@ -373,7 +461,7 @@ int main(void)
   /* USER CODE END 3 */
 }
 
-#define CLOCK_64MHz
+//#define CLOCK_64MHz
 
 /**
   * @brief System Clock Configuration
@@ -464,6 +552,59 @@ static void SystemPower_Config(void)
 /* USER CODE END PWR */
 }
 
+/**
+  * @brief GPDMA1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_GPDMA1_Init(void)
+{
+
+  /* USER CODE BEGIN GPDMA1_Init 0 */
+
+  /* USER CODE END GPDMA1_Init 0 */
+
+  /* Peripheral clock enable */
+  __HAL_RCC_GPDMA1_CLK_ENABLE();
+
+  /* GPDMA1 interrupt Init */
+    HAL_NVIC_SetPriority(GPDMA1_Channel0_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(GPDMA1_Channel0_IRQn);
+
+  /* USER CODE BEGIN GPDMA1_Init 1 */
+
+  /* USER CODE END GPDMA1_Init 1 */
+  /* USER CODE BEGIN GPDMA1_Init 2 */
+
+  /* USER CODE END GPDMA1_Init 2 */
+
+}
+
+/**
+  * @brief HASH Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_HASH_Init(void)
+{
+
+  /* USER CODE BEGIN HASH_Init 0 */
+
+  /* USER CODE END HASH_Init 0 */
+
+  /* USER CODE BEGIN HASH_Init 1 */
+
+  /* USER CODE END HASH_Init 1 */
+  hhash.Init.DataType = HASH_DATATYPE_8B;
+  if (HAL_HASH_Init(&hhash) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN HASH_Init 2 */
+
+  /* USER CODE END HASH_Init 2 */
+
+}
 /**
   * @brief CRC Initialization Function
   * @param None
